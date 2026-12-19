@@ -215,7 +215,13 @@ void idleWait(Ctx& c, u32 pc) {
     poll(c, pc);
 }
 
+#ifdef R2_GP_ASYNC
+void gxDeliverReached();  // (hw/gx_fifo.cpp)
+#endif
 void runDueEvents() {
+#ifdef R2_GP_ASYNC
+    gxDeliverReached();
+#endif
     const u64 now = tbNow();
     for (int id = 0; id < EV_COUNT; id++) {
         bool fire = false;

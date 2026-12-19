@@ -23,6 +23,14 @@ using GxSink = void (*)(const u8* cmds, u32 len);
 void gxSetSink(GxSink sink);
 void gxSetSyncHook(void (*hook)());  // called when the CPU reads the GP's status or pointers
 
+#ifdef R2_GP_ASYNC
+// A renderer on a thread of its own (Snakes 360): the events of draw done and of the draw sync tokens come when it
+// has got to their commands, as the hardware's do, while the game goes on with its next frame.
+void gxDeferEvents(bool on, bool (*busy)());  // busy: it still has commands (the FIFO's status: not idle)
+void gxReached(u32 bp);     // the renderer, from its thread: it has done everything before this command (register << 24 | value)
+void gxDeliverReached();    // the game's thread (events.cpp): raises what was reached
+#endif
+
 // FIFO registers: CP (0xCC000000) and the PI's CPU FIFO (0xCC00300C-0x14)
 void gxInit();
 u16 gxCpRead(u32 off);

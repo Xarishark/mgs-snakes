@@ -10,6 +10,10 @@
 // The gather pipe collects up to kPipe bytes before they go on (the recompiled code stores into it
 // directly, gen.h gp32): everything that could tell the difference - hardware register accesses,
 // interrupts, waits, PPCSync - first moves the complete 32-byte bursts along (pipeSync).
+#ifdef R2_GP_ASYNC
+#include <atomic>
+#include <thread>
+#endif
 #include "gx_fifo.h"
 
 #include <cstdio>
@@ -24,6 +28,13 @@ namespace {
 
 GxStats s_stats;
 GxSink s_sink = nullptr;
+#ifdef R2_GP_ASYNC
+bool s_deferEvents = false;
+bool (*s_busyHook)() = nullptr;
+constexpr u32 kReached = 64;
+u32 s_reached[kReached];
+std::atomic<u32> s_reachedPut{0}, s_reachedTaken{0};
+#endif
 void (*s_syncHook)() = nullptr;  // the renderer catches up (the CPU looks at the GP's progress)
 bool s_log = false;
 bool s_wrapLog = false;  // R2_FIFO_WRAP_LOG: CPU FIFO wraps, the FIFO switch's waits
@@ -113,6 +124,12 @@ size_t runCommands(const u8* p, size_t size, bool dl) {
                 const u32 v = gxBe32(p + pos + 1);
                 handOver(pos);
                 if (s_log) logf("gx", "BP %02X = %06X%s", reg, v & 0xFFFFFF, dl ? " (display list)" : "");
+#ifdef R2_GP_ASYNC
+                if (s_deferEvents && reg != 0x52) {
+                    handOver(pos + len);
+                    break;
+                }
+#endif
                 if (reg == 0x45 && (v & 2)) peFinish();
                 else if (reg == 0x47) peToken(u16(v), true);
                 else if (reg == 0x48) peToken(u16(v), false);
@@ -205,6 +222,24 @@ u32 regPair(u32 lo, u32 hi) { return (u32(s_cpReg[hi / 2] & 0x3FF) << 16) | s_cp
 GxStats& gxStats() { return s_stats; }
 void gxSetSink(GxSink sink) { s_sink = sink; }
 void gxSetSyncHook(void (*hook)()) { s_syncHook = hook; }
+#ifdef R2_GP_ASYNC
+void gxDeferEvents(bool on, bool (*busy)()) { s_deferEvents = on, s_busyHook = busy; }
+void gxReached(u32 bp) {
+    const u32 at = s_reachedPut.load(std::memory_order_relaxed);
+    while (at - s_reachedTaken.load(std::memory_order_acquire) >= kReached) std::this_thread::yield();
+    s_reached[at % kReached] = bp;
+    s_reachedPut.store(at + 1, std::memory_order_release);
+    wakeGuest();
+}
+void gxDeliverReached() {
+    u32 at = s_reachedTaken.load(std::memory_order_relaxed);
+    for (; at != s_reachedPut.load(std::memory_order_acquire); s_reachedTaken.store(++at, std::memory_order_release)) {
+        const u32 v = s_reached[at % kReached], reg = v >> 24;
+        if (reg == 0x45 && (v & 2)) peFinish();
+        else if (reg == 0x47 || reg == 0x48) peToken(u16(v), reg == 0x47);
+    }
+}
+#endif
 void gxInit() {
     s_log = envFlag("R2_GX_LOG");
     s_wrapLog = envFlag("R2_FIFO_WRAP_LOG");
@@ -345,7 +380,10 @@ void gxPiWrite(u32 off, u32 v) {
 // --- CP registers (0xCC000000) ------------------------------------------------------------
 u16 gxCpRead(u32 off) {
     off &= 0x7E;
-    if (s_syncHook) s_syncHook();
+#ifdef R2_GP_ASYNC
+    if (!s_busyHook)  // (the status says so below; the renderer has its own copy of the commands behind the pointers)
+#endif
+        if (s_syncHook) s_syncHook();
     switch (off) {
     case 0x00: {  // status: overflow, underflow, read idle, command idle, breakpoint
         // A GP halted at a breakpoint with commands still behind it is not idle: before moving
@@ -355,6 +393,10 @@ u16 gxCpRead(u32 off) {
         // still unread, so its frames-in-flight counter never drained.
         const bool readIdle = s_cpRp == s_cpWp;
         const bool cmdIdle = readIdle || !(s_cpCr & CR_READ);
+#ifdef R2_GP_ASYNC
+        if (s_busyHook && s_busyHook())
+            return u16((cpOverflow() ? 1 : 0) | (cpUnderflow() ? 2 : 0) | (s_bpHit ? 0x10 : 0));
+#endif
         return u16((cpOverflow() ? 1 : 0) | (cpUnderflow() ? 2 : 0) | (readIdle ? 4 : 0) | (cmdIdle ? 8 : 0) |
                    (s_bpHit ? 0x10 : 0));
     }
