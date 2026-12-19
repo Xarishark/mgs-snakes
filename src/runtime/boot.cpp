@@ -77,7 +77,14 @@ bool discOpen(const std::string& path) {
 
 bool discRead(u64 off, void* dst, u32 len) {
     std::lock_guard lk(s_imageMutex);
-    return s_image && filemods::read(*s_image, s_discNow, off, dst, len);  // (the disc with the file mods' files)
+    const bool ok = s_image && filemods::read(*s_image, s_discNow, off, dst, len);  // (the disc with the file mods' files)
+    static const bool sums = getenv("R2_DISC_SUMS") != nullptr;  // each read with a checksum (a port to a new host)
+    if (sums && ok) {
+        u32 h = 2166136261u;
+        for (u32 i = 0; i < len; i++) h = (h ^ static_cast<const u8*>(dst)[i]) * 16777619u;
+        logf("sums", "%llX %X %08X", static_cast<unsigned long long>(off), len, h);
+    }
+    return ok;
 }
 
 // The disc number (0 = disc 1) of a Twin Snakes image this program runs (a release built into it,

@@ -223,6 +223,13 @@ void watchHost(u32 phys, u32 len, const char* who) {
 #ifdef R2_FIBER_THREADS
 bool threadSwitchEntry(Ctx& c, u32 addr);  // (threads.cpp)
 #endif
+// R2_INTERP=<addr>[,<addr>...] or R2_INTERP=<from>-<to> (tests): those functions run in the interpreter
+static std::vector<std::pair<u32, u32>> s_interp;
+static bool interpreted(u32 addr) {
+    for (const auto& [from, to] : s_interp)
+        if (addr >= from && addr <= to) return true;
+    return false;
+}
 bool fnEntry(Ctx& c, u32 addr, u32 index) {
     const u8 f = g_fnFlags[index];
     if (f & kFnTraced) traceEnter(c, addr);
@@ -230,10 +237,27 @@ bool fnEntry(Ctx& c, u32 addr, u32 index) {
     if ((f & kFnSwitches) && threadSwitchEntry(c, addr)) return true;
 #endif
     if (f & kFnChanged) return codepatch::runChanged(c, addr, index);
+    if (!s_interp.empty() && interpreted(addr)) [[unlikely]] {
+        interpretFunction(c, addr);
+        return true;
+    }
     return false;
 }
 
 void debugRegionChosen() {
+    if (const char* v = getenv("R2_INTERP")) {
+        for (const char* p = v; *p;) {
+            char* e;
+            const u32 from = u32(strtoul(p, &e, 16));
+            u32 to = from;
+            if (*e == '-') to = u32(strtoul(e + 1, &e, 16));
+            s_interp.push_back({from, to});
+            if (*e != ',') break;
+            p = e + 1;
+        }
+        for (u32 i = 0; i < g_funcCount; i++)
+            if (interpreted(g_funcTable[i].addr)) g_fnFlags[i] |= kFnTraced;
+    }
     if (!s_stageTo.empty() && (s_stageFn = gameSym("StageNameSet")))
         for (u32 i = 0; i < g_funcCount; i++)
             if (g_funcTable[i].addr == s_stageFn) g_fnFlags[i] |= kFnTraced;
