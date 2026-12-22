@@ -2,6 +2,7 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "Twin Snakes Recomp",
+  "handles_discord_presence": true,
   "repo": "gminustwo/mgs-snakes",
   "inputs": [
     {
